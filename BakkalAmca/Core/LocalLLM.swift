@@ -1,7 +1,9 @@
 import Foundation
 import UIKit
 import CoreImage
+import MLX
 import MLXLMCommon
+import os
 import MLXLLM
 import MLXVLM
 
@@ -15,10 +17,12 @@ struct LocalModelInfo: Identifiable, Hashable {
 
 enum LocalCatalog {
     static let all: [LocalModelInfo] = [
-        .init(id: "mlx-community/gemma-4-e2b-it-4bit", name: "Gemma 4 E2B",
-              note: "Önerilen • Türkçesi iyi • fotoğraf görür", vision: true),
         .init(id: "mlx-community/Qwen3.5-2B-4bit", name: "Qwen 3.5 2B",
-              note: "Hızlı • komutları iyi anlar", vision: false),
+              note: "Önerilen • hızlı • komutları iyi anlar", vision: false),
+        .init(id: "mlx-community/Qwen3.5-0.8B-4bit", name: "Qwen 3.5 0.8B",
+              note: "Çok küçük • eski iPhone'lar için", vision: false),
+        .init(id: "mlx-community/gemma-4-e2b-it-4bit", name: "Gemma 4 E2B",
+              note: "Türkçesi iyi • fotoğraf görür • 8 GB RAM ister", vision: true),
         .init(id: "mlx-community/gemma-4-e4b-it-4bit", name: "Gemma 4 E4B",
               note: "Daha akıllı • yeni iPhone ister • fotoğraf görür", vision: true),
         .init(id: "mlx-community/Qwen3-4B-4bit", name: "Qwen 3 4B",
@@ -59,12 +63,44 @@ final class LocalLLM: ObservableObject {
     private var turns = 0
 
     var selected: LocalModelInfo { LocalCatalog.info(selectedID) }
-    var isReady: Bool { downloadedIDs.contains(selectedID) }
+    var isReady: Bool { downloadedIDs.contains(selectedID) && !crashedIDs.contains(selectedID) }
+
+    /// Bu telefonda yüklenirken uygulamayı kapatan (belleğe sığmayan) modeller.
+    @Published private(set) var crashedIDs: [String] {
+        didSet { UserDefaults.standard.set(crashedIDs, forKey: "local.crashed") }
+    }
 
     private init() {
         let d = UserDefaults.standard
         selectedID = d.string(forKey: "local.model") ?? LocalCatalog.all[0].id
         downloadedIDs = d.stringArray(forKey: "local.downloaded") ?? []
+        crashedIDs = d.stringArray(forKey: "local.crashed") ?? []
+        // Önceki yükleme yarıda kaldıysa uygulama bellek yüzünden kapanmıştır
+        if let id = d.string(forKey: "local.loading") {
+            d.removeObject(forKey: "local.loading")
+            if !crashedIDs.contains(id) { crashedIDs.append(id) }
+            if !downloadedIDs.contains(id) { downloadedIDs.append(id) }   // dosyalar inmişti
+            lastError = "\(LocalCatalog.info(id).name) bu telefonun belleğine sığmadı, uygulama kapandı. Daha küçük bir model seç (Qwen 3.5 2B veya 0.8B)."
+            if let other = downloadedIDs.first(where: { !crashedIDs.contains($0) }) {
+                selectedID = other
+            }
+            d.set(crashedIDs, forKey: "local.crashed")
+            d.set(downloadedIDs, forKey: "local.downloaded")
+            d.set(selectedID, forKey: "local.model")
+        }
+        // GPU önbelleğini küçük tut (iOS bellek sınırı)
+        MLX.Memory.cacheLimit = 32 * 1024 * 1024
+    }
+
+    /// Uygulamanın kullanabileceği boş bellek (bayt).
+    static var availableMemory: Int64 { Int64(os_proc_available_memory()) }
+
+    /// Model bu telefonda çalışır mı? (boyut bilinmiyorsa nil)
+    func fits(_ id: String) -> Bool? {
+        guard let size = sizes[id] else { return nil }
+        let free = Self.availableMemory
+        guard free > 0 else { return nil }
+        return Double(size) * 1.25 + 300_000_000 < Double(free)
     }
 
     // MARK: - Boyut (Hugging Face'ten)
@@ -72,7 +108,9 @@ final class LocalLLM: ObservableObject {
     func fetchSize(_ id: String) async {
         guard sizes[id] == nil,
               let url = URL(string: "https://huggingface.co/api/models/\(id)/tree/main") else { return }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
               let files = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
         let total = files.reduce(Int64(0)) { sum, f in
             let lfs = (f["lfs"] as? [String: Any])?["size"] as? NSNumber
@@ -87,11 +125,25 @@ final class LocalLLM: ObservableObject {
     @discardableResult
     func load(_ id: String) async throws -> ModelContainer {
         if loadedID == id, let container { return container }
+        if crashedIDs.contains(id) {
+            throw ClaudeError(message: "\(LocalCatalog.info(id).name) bu telefonda belleğe sığmadı. Ayarlar → Modeller'den daha küçük bir model seç (ya da silip yeniden dene).")
+        }
         busyID = id
         lastError = nil
         defer { busyID = nil }
         unload()
+        MLX.Memory.clearCache()
+        await fetchSize(id)
+        if fits(id) == false, let size = sizes[id] {
+            let f = { (b: Int64) in ByteCountFormatter.string(fromByteCount: b, countStyle: .memory) }
+            lastError = "\(LocalCatalog.info(id).name) (\(f(size))) bu telefonun boş belleğine (\(f(Self.availableMemory))) sığmaz. Daha küçük bir model seç."
+            throw ClaudeError(message: lastError!)
+        }
         progress[id] = downloadedIDs.contains(id) ? 1 : 0
+        // Yükleme sırasında uygulama kapanırsa bir dahaki açılışta anlayalım
+        UserDefaults.standard.set(id, forKey: "local.loading")
+        UserDefaults.standard.synchronize()
+        defer { UserDefaults.standard.removeObject(forKey: "local.loading") }
         let config = ModelConfiguration(id: id)
         do {
             let c = try await HubBridge.loadContainer(config) { [weak self] fraction in
@@ -99,6 +151,7 @@ final class LocalLLM: ObservableObject {
             }
             container = c
             loadedID = id
+            MLX.Memory.clearCache()
             progress[id] = 1
             if !downloadedIDs.contains(id) { downloadedIDs.append(id) }
             return c
@@ -136,6 +189,7 @@ final class LocalLLM: ObservableObject {
             toRemove.forEach { try? fm.removeItem(at: $0) }
         }
         downloadedIDs.removeAll { $0 == id }
+        crashedIDs.removeAll { $0 == id }
         progress[id] = nil
     }
 
@@ -154,7 +208,7 @@ final class LocalLLM: ObservableObject {
         if session == nil {
             turns = 0
             var params = GenerateParameters()
-            params.maxTokens = 1024
+            params.maxTokens = 768
             params.temperature = 0.6
             session = ChatSession(c,
                                   instructions: instructions,

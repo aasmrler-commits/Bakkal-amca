@@ -4,6 +4,9 @@ options:
   deploymentTarget:
     iOS: "17.0"
 packages:
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift
+    minorVersion: 0.33.0
   MLXSwiftLM:
     url: https://github.com/ml-explore/mlx-swift-lm
     minorVersion: 3.33.0
@@ -25,6 +28,8 @@ targets:
     sources:
       - BakkalAmca
     dependencies:
+      - package: MLXSwift
+        product: MLX
       - package: MLXSwiftLM
         product: MLXLLM
       - package: MLXSwiftLM

@@ -90,6 +90,11 @@ struct ModelRow: View {
                         Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
+                    if llm.crashedIDs.contains(model.id) {
+                        Text("⚠️ Bu telefonun belleğine sığmadı").font(.caption2).foregroundStyle(.red)
+                    } else if llm.fits(model.id) == false {
+                        Text("⚠️ Bu telefon için büyük").font(.caption2).foregroundStyle(.orange)
+                    }
                 }
                 Spacer()
                 if busy {
@@ -116,7 +121,7 @@ struct ModelRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            if downloaded && !busy { llm.selectedID = model.id }
+            if downloaded && !busy && !llm.crashedIDs.contains(model.id) { llm.selectedID = model.id }
         }
     }
 }

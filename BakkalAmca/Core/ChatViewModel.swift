@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Combine
+import MLX
 import MLXLMCommon
 
 enum AmcaMood {
@@ -123,6 +124,9 @@ final class ChatViewModel: ObservableObject {
 
         items.append(ChatItem(role: .amca, text:
             "Hoş geldin evlat! Ben Bakkal Amca. Telefonunun içinde yaşıyorum, kimseye bir şey göndermem. Alarm kurarım, mesaj yazarım, listeni tutarım, yol tarif ederim, internetten bakarım. Ne lazım?"))
+        if let note = local.lastError {
+            items.append(ChatItem(role: .error, text: note))
+        }
     }
 
     // MARK: - Etkileşim
@@ -309,6 +313,7 @@ final class ChatViewModel: ObservableObject {
                                                 instructions: localPrompt(),
                                                 tools: LocalLLM.toolSpecs(internet: Engine.internetAllowed),
                                                 dispatch: dispatch)
+            MLX.Memory.clearCache()
             if reply.isEmpty {
                 say("Hı hı, tamamdır evlat.")
             } else {
@@ -426,7 +431,8 @@ final class ChatViewModel: ObservableObject {
                 case "pause_turn":
                     continue
                 case "refusal":
-                    if reply.isEmpty { say("Kusura bakma evlat, bu konuda yardımcı olamam.") }
+                    MLX.Memory.clearCache()
+            if reply.isEmpty { say("Kusura bakma evlat, bu konuda yardımcı olamam.") }
                 case "max_tokens":
                     items.append(ChatItem(role: .error, text: "Cevap çok uzun olduğu için kesildi."))
                 default:
