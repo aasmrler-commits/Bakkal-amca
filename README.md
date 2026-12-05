@@ -17,19 +17,38 @@ Claude ile çalışan, sesli konuşan, sakallı ve animasyonlu yüzü olan bir i
 | "İstanbul'da hava nasıl?" | Web'de arar |
 | "Wi-Fi kapat kestirmesini çalıştır" | Kestirmeler (Shortcuts) üzerinden her şey |
 
+Ayrıca: kalıcı hafıza (adını, sevdiklerini hatırlar), alışveriş/yapılacak/not/veresiye listeleri, konum ve yol tarifi
+(Apple/Google Maps/Waze), müzik çalma, galeriden fotoğraf analizi, panoya kopyala/oku, paylaş, cihaz durumu,
+web'de arama ve sayfa okuma, hızlı komut düğmeleri, sohbetin kaydedilmesi. iOS 26'da AlarmKit ile **gerçek alarm**.
+
 Model: `claude-opus-5-5` (Ayarlar'dan Hızlı / Dengeli / Derin düşünme seçilebilir).
 
-## IPA nasıl elde edilir? (Mac gerekmez)
-1. GitHub'da yeni bir repo aç, bu klasörün içindekileri yükle (`.github` klasörü dahil).
-2. Repo'da **Actions** sekmesi → **Build IPA** → **Run workflow**.
-3. ~5-10 dk sonra işin altında **Artifacts → BakkalAmca-ipa** indir, zip'ten `BakkalAmca.ipa` çıkar.
+## IPA
+Her `main` push'unda GitHub Actions IPA'yı derler ve **Releases → latest** altına koyar:
+`https://github.com/aasmrler-commits/Bakkal-amca/releases/download/latest/BakkalAmca.ipa`
 
-Bu IPA **imzasızdır**. Telefona kurmak için kendi Apple ID'nle imzalayan bir araç kullan:
-- **Sideloadly** (Windows/Mac) veya **AltStore**: IPA'yı seç, Apple ID'ni gir, kur.
-- Ücretsiz Apple ID ile uygulama 7 günde bir yenilenmeli; ücretli geliştirici hesabıyla 1 yıl.
-- Telefonda: Ayarlar → Genel → VPN ve Aygıt Yönetimi → geliştiriciye güven. iOS 16+ için Geliştirici Modu'nu aç.
+### API anahtarını uygulamaya gömmek (bir kez)
+Repo → **Settings → Secrets and variables → Actions → New repository secret**
+- Name: `ANTHROPIC_API_KEY`  Value: `sk-ant-...` (platform.claude.com → API Keys)
 
-Mac'in varsa: `brew install xcodegen && xcodegen generate`, sonra `BakkalAmca.xcodeproj`'yi Xcode'da aç, Team seç, telefona Run.
+Sonra Actions → Build IPA → Run workflow. Yeni IPA'da anahtar hazır gelir.
+⚠️ Anahtar gömülü IPA'yı kimseyle paylaşma ve repoyu herkese açık yapma: IPA'dan anahtar çıkarılabilir.
+
+### ESign ile kurulum
+IPA ad-hoc imzalı gelir, ESign kendi sertifikanla yeniden imzalar.
+"Uygulama bütünlüğü doğrulanamadı / integrity could not be verified" hatası alırsan:
+1. ESign → Sertifikalar: sertifikan **Revoked / İptal edildi** görünüyorsa sorun IPA'da değil sertifikada. Paylaşılan/ücretsiz sertifikalar Apple tarafından sık iptal edilir; geçerli bir sertifika gerekir.
+2. Geliştirici (development) sertifikasıysa telefonunun **UDID**'i profilde kayıtlı olmalı.
+3. iOS 16+: Ayarlar → Gizlilik ve Güvenlik → **Geliştirici Modu** açık olmalı.
+4. ESign imzalarken "Bundle ID değiştir"i kapatıp/açıp tekrar dene, eski kurulu sürümü silip yeniden kur.
+
+### IPA'yı GitHub'da kendi sertifikanla imzalatmak (önerilen)
+Şu secret'ları ekle; derleme IPA'yı doğrudan senin sertifikanla imzalar:
+- `P12_BASE64`: `.p12` dosyasının base64 hali (Mac/Linux: `base64 -i cert.p12 | pbcopy`, Windows: `certutil -encode cert.p12 out.txt`, başlık/son satırları sil)
+- `P12_PASSWORD`: p12 şifresi
+- `PROVISION_BASE64`: `.mobileprovision` dosyasının base64 hali
+
+Derleme loglarında profil adı, bitiş tarihi ve bundle ID yazar.
 
 ## İlk açılış
 1. Ayarlar'a Claude API anahtarını gir (platform.claude.com → API Keys). Anahtar sadece telefonun Keychain'inde durur.
