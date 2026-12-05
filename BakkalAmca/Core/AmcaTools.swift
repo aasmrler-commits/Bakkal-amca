@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Claude'a tanıtılan araçlar (telefon kontrol komutları).
 enum AmcaTools {
@@ -130,10 +131,57 @@ enum AmcaTools {
         tool("open_settings_page",
              "iOS Ayarlar uygulamasını açar (uygulamanın kendi sayfası). Wi-Fi/Bluetooth gibi sayfalar Apple tarafından engellendiği için onlar için run_shortcut öner.",
              [:]),
+        tool("get_weather",
+             "Hava durumunu verir (şu an + 4 günlük tahmin, yağış ihtimali, UV). place boşsa kullanıcının konumunu kullanır.",
+             ["place": str("Şehir/ilçe adı (isteğe bağlı)")]),
+        tool("exchange_rate",
+             "Döviz kuru çevirir (USD, EUR, GBP, TRY, CHF, JPY…). Altın ve kripto için web_search kullan.",
+             ["from": str("Kaynak para birimi kodu, örn. USD"),
+              "to": str("Hedef para birimi kodu, örn. TRY"),
+              "amount": num("Miktar (varsayılan 1)")],
+             required: ["from", "to"]),
+        tool("draw_image",
+             "İstenen şeyin resmini çizer/üretir ve ekranda gösterir. 'Bana bir kedi resmi çiz', 'logo yap', 'davetiye tasarla' gibi.",
+             ["prompt": str("Ayrıntılı resim tarifi (İngilizce daha iyi sonuç verir)"),
+              "save_to_photos": bool("Fotoğraflar'a kaydedilsin mi")],
+             required: ["prompt"]),
+        tool("list_calendar_events", "Takvimdeki yaklaşan etkinlikleri okur.",
+             ["days": num("Kaç gün ileriye bakılsın (varsayılan 1 = bugün)")]),
+        tool("list_reminders", "Anımsatıcılar'daki tamamlanmamış hatırlatmaları okur."),
         // Anthropic sunucusunda çalışan araçlar: web araması ve web sayfası okuma
         ["type": "web_search_20260318", "name": "web_search", "max_uses": 5],
         ["type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 3]
     ]
+
+    /// Anahtarsız web araçları (yerel model ve Gemini için).
+    static let keylessWebTools: [[String: Any]] = [
+        tool("web_search", "İnternette arar (haber, fiyat, altın, maç, nöbetçi eczane, tarif, her şey).",
+             ["query": str("Arama sorgusu")], required: ["query"]),
+        tool("web_fetch", "Bir web sayfasını açıp metnini okur.",
+             ["url": str("Tam adres (https://...)")], required: ["url"]),
+        tool("wikipedia", "Wikipedia'da bir konuyu arar ve özetini verir (tarih, kişi, yer, bilim).",
+             ["query": str("Konu"), "lang": str("Dil kodu, varsayılan tr")], required: ["query"])
+    ]
+
+    /// Gemini için fonksiyon tanımları (Claude'a özel sunucu araçları yerine yerel web araçları).
+    static var geminiDeclarations: [[String: Any]] {
+        var decls: [[String: Any]] = all.compactMap { t in
+            guard t["type"] == nil, let name = t["name"] as? String else { return nil }
+            var d: [String: Any] = ["name": name, "description": t["description"] as? String ?? ""]
+            if let schema = t["input_schema"] as? [String: Any],
+               let props = schema["properties"] as? [String: Any], !props.isEmpty {
+                var params: [String: Any] = ["type": "object", "properties": props]
+                if let req = schema["required"] as? [String], !req.isEmpty { params["required"] = req }
+                d["parameters"] = params
+            }
+            return d
+        }
+        for t in keylessWebTools {
+            guard let name = t["name"] as? String, let schema = t["input_schema"] as? [String: Any] else { continue }
+            decls.append(["name": name, "description": t["description"] as? String ?? "", "parameters": schema])
+        }
+        return decls
+    }
 
     static func label(for name: String) -> String {
         switch name {
@@ -162,6 +210,14 @@ enum AmcaTools {
         case "clipboard": return "📋 Pano"
         case "share": return "📤 Paylaşılıyor"
         case "open_settings_page": return "⚙️ Ayarlar"
+        case "get_weather": return "🌤️ Hava durumuna bakılıyor"
+        case "exchange_rate": return "💱 Kur hesaplanıyor"
+        case "draw_image": return "🎨 Amca çiziyor"
+        case "list_calendar_events": return "📅 Takvime bakılıyor"
+        case "list_reminders": return "📝 Hatırlatmalara bakılıyor"
+        case "web_search": return "🔎 İnternette aranıyor"
+        case "web_fetch": return "🌐 Sayfa okunuyor"
+        case "wikipedia": return "📚 Wikipedia'ya bakılıyor"
         case "add_reminder": return "📝 Hatırlatma ekleniyor"
         case "add_calendar_event": return "📅 Takvime ekleniyor"
         case "look_camera": return "📷 Amca bakıyor"
@@ -175,6 +231,8 @@ enum ToolOutput {
     case text(String)
     case error(String)
     case image(base64: String, note: String)
+    /// Ekranda gösterilecek, modele sadece notu gidecek resim (draw_image)
+    case picture(UIImage, note: String)
 
     func resultBlock(toolUseId: String) -> [String: Any] {
         switch self {
@@ -182,6 +240,8 @@ enum ToolOutput {
             return ["type": "tool_result", "tool_use_id": toolUseId, "content": s]
         case .error(let s):
             return ["type": "tool_result", "tool_use_id": toolUseId, "content": s, "is_error": true]
+        case .picture(_, let note):
+            return ["type": "tool_result", "tool_use_id": toolUseId, "content": note]
         case .image(let b64, let note):
             return [
                 "type": "tool_result",
@@ -193,5 +253,24 @@ enum ToolOutput {
                 ]
             ]
         }
+    }
+}
+
+extension ToolOutput {
+    /// Gemini functionResponse parçaları (+ görsel varsa ayrı inlineData parçası).
+    func geminiParts(name: String, id: String?) -> [[String: Any]] {
+        var response: [String: Any]
+        var extra: [[String: Any]] = []
+        switch self {
+        case .text(let s): response = ["result": s]
+        case .error(let s): response = ["error": s]
+        case .picture(_, let note): response = ["result": note]
+        case .image(let b64, let note):
+            response = ["result": note + " (görüntü bu mesaja ekli)"]
+            extra = [["inlineData": ["mimeType": "image/jpeg", "data": b64]]]
+        }
+        var fr: [String: Any] = ["name": name, "response": response]
+        if let id { fr["id"] = id }
+        return [["functionResponse": fr]] + extra
     }
 }

@@ -27,16 +27,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Inject Claude API key (from repo secret ANTHROPIC_API_KEY)
+      - name: Inject optional cloud keys (repo secrets)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -n "$ANTHROPIC_API_KEY" ]; then
-            printf 'enum BuiltInSecrets {\n    static let anthropicAPIKey = "%s"\n}\n' "$ANTHROPIC_API_KEY" > BakkalAmca/Core/BuiltInSecrets.swift
-            echo "API anahtarı uygulamaya gömüldü."
-          else
-            echo "::warning::ANTHROPIC_API_KEY secret yok; anahtar uygulama Ayarlar'ından girilmeli."
-          fi
+          printf 'enum BuiltInSecrets {\n    static let anthropicAPIKey = "%s"\n    static let geminiAPIKey = "%s"\n}\n' \
+            "$ANTHROPIC_API_KEY" "$GEMINI_API_KEY" > BakkalAmca/Core/BuiltInSecrets.swift
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -54,81 +51,31 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build | grep -E "error:|warning: .*AlarmKit|BUILD" || true
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD" || true
+          grep -E "error:" build.log | head -40 || true
           test -d build/Build/Products/Release-iphoneos/BakkalAmca.app
 
-      - name: Package unsigned variant
-        run: |
-          rm -rf Unsigned && mkdir -p Unsigned/Payload
-          cp -R build/Build/Products/Release-iphoneos/BakkalAmca.app Unsigned/Payload/
-          rm -rf Unsigned/Payload/BakkalAmca.app/_CodeSignature
-          xattr -cr Unsigned
-          (cd Unsigned && ditto -c -k --sequesterRsrc --keepParent Payload ../BakkalAmca-unsigned.ipa)
-
-      - name: Sign (your certificate if secrets exist, otherwise ad-hoc for ESign/Sideloadly)
-        env:
-          P12_BASE64: ${{ secrets.P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-          PROVISION_BASE64: ${{ secrets.PROVISION_BASE64 }}
-        run: |
-          set -e
-          APP=build/Build/Products/Release-iphoneos/BakkalAmca.app
-          if [ -n "$P12_BASE64" ] && [ -n "$PROVISION_BASE64" ]; then
-            echo "Sertifikayla imzalanıyor…"
-            KC="$RUNNER_TEMP/sign.keychain-db"; KCPW=$(openssl rand -hex 12)
-            echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-            echo "$PROVISION_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
-            security create-keychain -p "$KCPW" "$KC"
-            security set-keychain-settings -lut 21600 "$KC"
-            security unlock-keychain -p "$KCPW" "$KC"
-            security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
-            security set-key-partition-list -S apple-tool:,apple: -k "$KCPW" "$KC" >/dev/null
-            security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-            security find-identity -p codesigning "$KC"
-            IDENTITY=$(security find-identity -p codesigning "$KC" | grep -m1 -oE '[0-9A-F]{40}')
-            security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
-            echo "Profil: $(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")"
-            echo "Profil bitiş: $(/usr/libexec/PlistBuddy -c 'Print :ExpirationDate' "$RUNNER_TEMP/profile.plist")"
-            /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$RUNNER_TEMP/profile.plist" > "$RUNNER_TEMP/ent.plist"
-            APPID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
-            TEAM=${APPID%%.*}; PBID=${APPID#*.}
-            case "$PBID" in
-              "*") BID=com.bakkalamca.app ;;
-              *"*") BID="${PBID%\*}bakkalamca" ;;
-              *) BID="$PBID" ;;
-            esac
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BID" "$APP/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :application-identifier $TEAM.$BID" "$RUNNER_TEMP/ent.plist"
-            echo "Bundle ID: $BID"
-            cp "$RUNNER_TEMP/profile.mobileprovision" "$APP/embedded.mobileprovision"
-            codesign --force --sign "$IDENTITY" --keychain "$KC" \
-              --entitlements "$RUNNER_TEMP/ent.plist" --generate-entitlement-der "$APP"
-          else
-            echo "Sertifika secret'ı yok: ad-hoc imza (ESign / Sideloadly yeniden imzalar)."
-            codesign --force --sign - --generate-entitlement-der "$APP"
-          fi
-          codesign -dv "$APP" 2>&1 | head -5
-
-      - name: Package IPA
+      - name: Package unsigned IPA
         run: |
           rm -rf Payload && mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/BakkalAmca.app Payload/
+          rm -rf Payload/BakkalAmca.app/_CodeSignature
           xattr -cr Payload
           ditto -c -k --sequesterRsrc --keepParent Payload BakkalAmca.ipa
-          unzip -l BakkalAmca.ipa | tail -1
+          ls -l BakkalAmca.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: BakkalAmca-ipa
-          path: |
-            BakkalAmca.ipa
-            BakkalAmca-unsigned.ipa
+          path: BakkalAmca.ipa
 
       - name: Publish release (latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest BakkalAmca.ipa BakkalAmca-unsigned.ipa \
+          gh release create latest BakkalAmca.ipa \
             --title "Bakkal Amca (son derleme)" \
-            --notes "Otomatik derleme: ${GITHUB_SHA::7}. ESign / Sideloadly ile kur."
+            --notes "Otomatik derleme: ${GITHUB_SHA::7}. İmzasız IPA — ESign / Sideloadly kendi sertifikanla imzalar."

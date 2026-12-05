@@ -80,22 +80,22 @@ final class MemoryStore {
 
     // MARK: Sohbet geçmişi (dosyada)
 
-    private var historyURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("history.json")
+    private func historyURL(_ name: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("\(name).json")
     }
 
-    func saveHistory(_ history: [[String: Any]]) {
+    func saveHistory(_ history: [[String: Any]], name: String = "history") {
         guard let data = try? JSONSerialization.data(withJSONObject: history) else { return }
-        try? data.write(to: historyURL, options: .atomic)
+        try? data.write(to: historyURL(name), options: .atomic)
     }
 
-    func loadHistory() -> [[String: Any]] {
-        guard let data = try? Data(contentsOf: historyURL),
+    func loadHistory(name: String = "history") -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: historyURL(name)),
               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
         return arr
     }
 
-    func clearHistory() {
-        try? FileManager.default.removeItem(at: historyURL)
+    func clearHistory(name: String = "history") {
+        try? FileManager.default.removeItem(at: historyURL(name))
     }
 }

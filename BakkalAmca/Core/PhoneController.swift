@@ -56,6 +56,8 @@ final class PhoneController {
             case "clipboard": return clipboard(input)
             case "share": return share(input)
             case "open_settings_page": return await openSettingsPage()
+            case "list_calendar_events": return try await listEvents(input)
+            case "list_reminders": return try await listReminders()
             case "add_reminder": return try await addReminder(input)
             case "add_calendar_event": return try await addEvent(input)
             case "look_camera": return await lookCamera(input)
@@ -536,6 +538,42 @@ final class PhoneController {
         try eventStore.save(event, span: .thisEvent)
         return .text("Takvime eklendi: \(title), \(Self.displayFormatter.string(from: start))")
     }
+
+    private func listEvents(_ input: [String: Any]) async throws -> ToolOutput {
+        guard try await eventStore.requestFullAccessToEvents() else { return .error("Takvim izni yok.") }
+        let days = max(1, Int(number(input, "days") ?? 1))
+        let start = Calendar.current.startOfDay(for: Date())
+        let end = Calendar.current.date(byAdding: .day, value: days, to: start) ?? start
+        let events = eventStore.events(matching: eventStore.predicateForEvents(withStart: start, end: end, calendars: nil))
+            .sorted { $0.startDate < $1.startDate }
+        if events.isEmpty { return .text(days == 1 ? "Bugün takvimde etkinlik yok." : "Önümüzdeki \(days) günde etkinlik yok.") }
+        let lines = events.prefix(40).map { e -> String in
+            let when = e.isAllDay ? "tüm gün" : Self.displayFormatter.string(from: e.startDate)
+            let place = (e.location?.isEmpty == false) ? " @ \(e.location!)" : ""
+            return "- \(when): \(e.title ?? "(başlıksız)")\(place)"
+        }
+        return .text(lines.joined(separator: "\n"))
+    }
+
+    private func listReminders() async throws -> ToolOutput {
+        guard try await eventStore.requestFullAccessToReminders() else { return .error("Anımsatıcı izni yok.") }
+        let predicate = eventStore.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        let store = eventStore
+        let titles: [String] = await withCheckedContinuation { c in
+            store.fetchReminders(matching: predicate) { reminders in
+                let list = (reminders ?? []).prefix(50).map { r -> String in
+                    var t = "- \(r.title ?? "")"
+                    if let d = r.dueDateComponents?.date { t += " (\(DateFormatter.localizedString(from: d, dateStyle: .short, timeStyle: .short)))" }
+                    return t
+                }
+                c.resume(returning: Array(list))
+            }
+        }
+        return .text(titles.isEmpty ? "Bekleyen hatırlatma yok." : titles.joined(separator: "\n"))
+    }
+
+    /// Hava durumu için konum (izin yoksa nil).
+    func currentLocation() async -> CLLocation? { await location.current() }
 
     // MARK: - Kamera & dil
 
