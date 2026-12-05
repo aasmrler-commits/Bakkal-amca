@@ -82,6 +82,51 @@ final class ChatViewModel: ObservableObject {
     private var claudeHistory: [[String: Any]] = []
     private var geminiHistory: [[String: Any]] = []
     private var lastInputWasVoice = false
+    /// Yerel turda yapılan araç çağrıları (sonsuz arama döngüsünü kesmek için)
+    private var turnToolCalls: [String: String] = [:]
+    private var turnToolCount = 0
+    private var stopHandler: (() -> Void)?
+
+    struct Stopped: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    /// Düşünmeyi yarıda kes.
+    func stop() {
+        stopHandler?()
+        stopHandler = nil
+    }
+
+    /// İşi başlatır; bitmezse süre dolunca ya da Durdur'a basılınca bırakır.
+    private func race(timeout: Double, _ op: @escaping @MainActor () async throws -> String) async throws -> String {
+        final class Once {
+            var cont: CheckedContinuation<String, Error>?
+            func finish(_ r: Result<String, Error>) { cont?.resume(with: r); cont = nil }
+        }
+        let once = Once()
+        return try await withCheckedThrowingContinuation { cont in
+            once.cont = cont
+            let work = Task { @MainActor in
+                do { once.finish(.success(try await op())) } catch { once.finish(.failure(error)) }
+            }
+            let timer = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                if Task.isCancelled { return }
+                work.cancel()
+                once.finish(.failure(Stopped(reason: "Çok uzun sürdü, bıraktım evlat. Soruyu biraz daha kısa sor ya da tekrar dene.")))
+            }
+            stopHandler = {
+                work.cancel()
+                timer.cancel()
+                once.finish(.failure(Stopped(reason: "Durdurdum evlat.")))
+            }
+            Task { @MainActor in
+                _ = await work.result
+                timer.cancel()
+            }
+        }
+    }
     private var bag = Set<AnyCancellable>()
 
     var mood: AmcaMood {
@@ -228,10 +273,31 @@ final class ChatViewModel: ObservableObject {
     private static let webTools: Set<String> = ["web_search", "web_fetch", "wikipedia", "get_weather", "exchange_rate", "draw_image"]
 
     func runTool(name: String, input: [String: Any]) async -> ToolOutput {
-        func s(_ k: String) -> String { (input[k] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         if Self.webTools.contains(name) && !Engine.internetAllowed {
             return .error("İnternet kaynakları Ayarlar'dan kapalı. Açarsan bakarım evlat.")
         }
+        if Self.webTools.contains(name) && name != "draw_image" {
+            return await withTimeout(25, name: name) { await self.runToolInner(name: name, input: input) }
+        }
+        return await runToolInner(name: name, input: input)
+    }
+
+    /// İnternet araçları en fazla `seconds` sürsün.
+    private func withTimeout(_ seconds: Double, name: String, _ op: @escaping @MainActor () async -> ToolOutput) async -> ToolOutput {
+        await withTaskGroup(of: ToolOutput?.self) { group in
+            group.addTask { await op() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .error("İnternet cevap vermedi (\(name)), zaman aşımı.")
+        }
+    }
+
+    private func runToolInner(name: String, input: [String: Any]) async -> ToolOutput {
+        func s(_ k: String) -> String { (input[k] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         do {
             switch name {
             case "get_weather":
@@ -307,18 +373,26 @@ final class ChatViewModel: ObservableObject {
             guard let self else { return "" }
             return await self.localTool(name: name, arguments: data)
         }
+        turnToolCalls = [:]
+        turnToolCount = 0
+        let instructions = localPrompt()
+        let tools = LocalLLM.toolSpecs(internet: Engine.internetAllowed)
+        defer { stopHandler = nil }
         do {
-            let reply = try await local.respond(prompt: text,
-                                                image: image,
-                                                instructions: localPrompt(),
-                                                tools: LocalLLM.toolSpecs(internet: Engine.internetAllowed),
-                                                dispatch: dispatch)
+            let llm = local
+            let reply = try await race(timeout: 240) {
+                try await llm.respond(prompt: text, image: image, instructions: instructions,
+                                      tools: tools, dispatch: dispatch)
+            }
             MLX.Memory.clearCache()
             if reply.isEmpty {
                 say("Hı hı, tamamdır evlat.")
             } else {
                 say(reply)
             }
+        } catch let stopped as Stopped {
+            local.resetConversation()   // yarım kalan oturumu at
+            say(stopped.reason)
         } catch {
             items.append(ChatItem(role: .error, text: error.localizedDescription))
         }
@@ -326,14 +400,28 @@ final class ChatViewModel: ObservableObject {
 
     private func localTool(name: String, arguments: Data) async -> String {
         let input = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any] ?? [:]
+        let key = name + String(decoding: arguments, as: UTF8.self)
+        turnToolCount += 1
+        let answerNow = "Bilgi yeterli. BAŞKA ARAÇ ÇAĞIRMA, elindeki bilgiyle şimdi kullanıcıya kısa bir cevap ver."
+        // Aynı aramayı tekrar tekrar yapmasın
+        if let previous = turnToolCalls[key] {
+            return previous + "\n(Bunu zaten aradın.) " + answerNow
+        }
+        if turnToolCount > 4 {
+            return answerNow
+        }
         items.append(ChatItem(role: .action, text: AmcaTools.label(for: name)))
         let output = await runTool(name: name, input: input)
         toolFeedback(output)
+        let result: String
         switch output {
-        case .text(let s): return String(s.prefix(6000))
-        case .error(let s): return "HATA: " + s
-        case .picture(_, let note), .image(_, let note): return note
+        case .text(let s): result = String(s.prefix(2500))
+        case .error(let s): result = "HATA: " + s
+        case .picture(_, let note), .image(_, let note): result = note
         }
+        turnToolCalls[key] = result
+        let isWeb = Self.webTools.contains(name)
+        return isWeb ? result + "\n\nŞimdi bu bilgiyle kullanıcıya cevap ver." : result
     }
 
     // MARK: Gemini

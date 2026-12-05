@@ -63,7 +63,7 @@ final class LocalLLM: ObservableObject {
     private var turns = 0
 
     var selected: LocalModelInfo { LocalCatalog.info(selectedID) }
-    var isReady: Bool { downloadedIDs.contains(selectedID) && !crashedIDs.contains(selectedID) }
+    var isReady: Bool { downloadedIDs.contains(selectedID) }
 
     /// Bu telefonda yüklenirken uygulamayı kapatan (belleğe sığmayan) modeller.
     @Published private(set) var crashedIDs: [String] {
@@ -80,10 +80,7 @@ final class LocalLLM: ObservableObject {
             d.removeObject(forKey: "local.loading")
             if !crashedIDs.contains(id) { crashedIDs.append(id) }
             if !downloadedIDs.contains(id) { downloadedIDs.append(id) }   // dosyalar inmişti
-            lastError = "\(LocalCatalog.info(id).name) bu telefonun belleğine sığmadı, uygulama kapandı. Daha küçük bir model seç (Qwen 3.5 2B veya 0.8B)."
-            if let other = downloadedIDs.first(where: { !crashedIDs.contains($0) }) {
-                selectedID = other
-            }
+            lastError = "Geçen sefer \(LocalCatalog.info(id).name) yüklenirken uygulama kapandı (bellek yetmemiş olabilir). İstersen tekrar dene ya da daha küçük bir model seç."
             d.set(crashedIDs, forKey: "local.crashed")
             d.set(downloadedIDs, forKey: "local.downloaded")
             d.set(selectedID, forKey: "local.model")
@@ -125,20 +122,11 @@ final class LocalLLM: ObservableObject {
     @discardableResult
     func load(_ id: String) async throws -> ModelContainer {
         if loadedID == id, let container { return container }
-        if crashedIDs.contains(id) {
-            throw ClaudeError(message: "\(LocalCatalog.info(id).name) bu telefonda belleğe sığmadı. Ayarlar → Modeller'den daha küçük bir model seç (ya da silip yeniden dene).")
-        }
         busyID = id
         lastError = nil
         defer { busyID = nil }
         unload()
         MLX.Memory.clearCache()
-        await fetchSize(id)
-        if fits(id) == false, let size = sizes[id] {
-            let f = { (b: Int64) in ByteCountFormatter.string(fromByteCount: b, countStyle: .memory) }
-            lastError = "\(LocalCatalog.info(id).name) (\(f(size))) bu telefonun boş belleğine (\(f(Self.availableMemory))) sığmaz. Daha küçük bir model seç."
-            throw ClaudeError(message: lastError!)
-        }
         progress[id] = downloadedIDs.contains(id) ? 1 : 0
         // Yükleme sırasında uygulama kapanırsa bir dahaki açılışta anlayalım
         UserDefaults.standard.set(id, forKey: "local.loading")
@@ -151,6 +139,7 @@ final class LocalLLM: ObservableObject {
             }
             container = c
             loadedID = id
+            crashedIDs.removeAll { $0 == id }
             MLX.Memory.clearCache()
             progress[id] = 1
             if !downloadedIDs.contains(id) { downloadedIDs.append(id) }

@@ -25,7 +25,7 @@ struct ModelManagerView: View {
             } header: {
                 Text("Modeller")
             } footer: {
-                Text("Model bir kere indirilir, sonra Amca tamamen telefonunda çalışır; konuşmaların hiçbir sunucuya gitmez. İndirmeyi Wi-Fi'da yap. 3B üstü modeller yeni iPhone (8 GB RAM) ister.")
+                Text("İstediğin modeli indirip kullanabilirsin. Model bir kere iner, sonra Amca tamamen telefonunda çalışır. Büyük modeller belleğe sığmazsa uygulama kapanabilir; o zaman daha küçüğünü seç.")
             }
 
             Section {
@@ -91,7 +91,7 @@ struct ModelRow: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     if llm.crashedIDs.contains(model.id) {
-                        Text("⚠️ Bu telefonun belleğine sığmadı").font(.caption2).foregroundStyle(.red)
+                        Text("⚠️ Geçen sefer yüklenirken kapandı").font(.caption2).foregroundStyle(.orange)
                     } else if llm.fits(model.id) == false {
                         Text("⚠️ Bu telefon için büyük").font(.caption2).foregroundStyle(.orange)
                     }
@@ -121,7 +121,7 @@ struct ModelRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            if downloaded && !busy && !llm.crashedIDs.contains(model.id) { llm.selectedID = model.id }
+            if downloaded && !busy { llm.selectedID = model.id }
         }
     }
 }

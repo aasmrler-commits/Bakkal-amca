@@ -220,17 +220,16 @@ struct ContentView: View {
                             title: vm.showCamera ? "Bak Amca" : "Kamera",
                             color: .orange) { vm.lookTapped() }
 
-                Button { vm.micTapped() } label: {
-                    Image(systemName: vm.speech.isListening ? "stop.fill" : "mic.fill")
+                Button { vm.isThinking ? vm.stop() : vm.micTapped() } label: {
+                    Image(systemName: vm.isThinking ? "stop.circle.fill" : (vm.speech.isListening ? "stop.fill" : "mic.fill"))
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 82, height: 82)
-                        .background(vm.speech.isListening ? Color.red : Color.green, in: Circle())
+                        .background(vm.isThinking || vm.speech.isListening ? Color.red : Color.green, in: Circle())
                         .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
                         .scaleEffect(vm.speech.isListening ? 1.08 : 1)
                         .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true), value: vm.speech.isListening)
                 }
-                .disabled(vm.isThinking)
 
                 if vm.speech.isSpeaking || vm.showCamera {
                     roundButton(icon: vm.speech.isSpeaking ? "speaker.slash.fill" : "xmark",
