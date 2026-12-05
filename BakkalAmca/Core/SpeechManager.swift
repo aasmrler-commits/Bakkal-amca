@@ -151,16 +151,15 @@ final class SpeechManager: NSObject, ObservableObject {
             langPrefix = String(detected.prefix(2))
         }
         let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(langPrefix) }
-        let ranked = voices.sorted { a, b in
-            func score(_ v: AVSpeechSynthesisVoice) -> Int {
-                var s = 0
-                if v.gender == .male { s += 10 }
-                if v.quality == .premium { s += 5 } else if v.quality == .enhanced { s += 3 }
-                if v.language == language.code { s += 1 }
-                return s
-            }
-            return score(a) > score(b)
+        let selectedCode = language.code
+        func score(_ v: AVSpeechSynthesisVoice) -> Int {
+            var s = 0
+            if v.gender == .male { s += 10 }
+            if v.quality == .premium { s += 5 } else if v.quality == .enhanced { s += 3 }
+            if v.language == selectedCode { s += 1 }
+            return s
         }
+        let ranked = voices.sorted { score($0) > score($1) }
         return ranked.first ?? AVSpeechSynthesisVoice(language: language.code)
     }
 }
