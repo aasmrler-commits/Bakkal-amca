@@ -3,7 +3,12 @@ import SwiftUI
 import Combine
 
 enum AmcaMood {
-    case idle, listening, thinking, speaking
+    case idle, listening, thinking, speaking, happy
+}
+
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let text: String
 }
 
 struct ChatItem: Identifiable {
@@ -21,6 +26,9 @@ final class ChatViewModel: ObservableObject {
     @Published var showCamera = false
     @Published var showSettings = false
     @Published var messageDraft: MessageDraft?
+    @Published var shareText: ShareItem?
+    @Published var isLooking = false
+    @Published private var happyUntil = Date.distantPast
 
     let speech = SpeechManager()
     let camera = CameraManager()
@@ -35,11 +43,18 @@ final class ChatViewModel: ObservableObject {
         if speech.isListening { return .listening }
         if isThinking { return .thinking }
         if speech.isSpeaking { return .speaking }
+        if happyUntil > Date() { return .happy }
         return .idle
     }
 
     var handsFree: Bool { UserDefaults.standard.bool(forKey: "handsFree") }
     var effort: String { UserDefaults.standard.string(forKey: "effort") ?? "low" }
+
+    static var apiKey: String? {
+        if let k = Keychain.get(Keychain.apiKeyAccount), !k.isEmpty { return k }
+        let built = BuiltInSecrets.anthropicAPIKey
+        return built.isEmpty ? nil : built
+    }
 
     init() {
         speech.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
@@ -57,10 +72,24 @@ final class ChatViewModel: ObservableObject {
         phone.onCaptureCamera = { [weak self] front in
             guard let self else { return nil }
             self.showCamera = true
+            self.isLooking = true
+            defer { self.isLooking = false }
             return await self.camera.capture(front: front)
         }
+        phone.onShare = { [weak self] text in self?.shareText = ShareItem(text: text) }
 
-        items.append(ChatItem(role: .amca, text: "Hoş geldin evlat! Ben Bakkal Amca. Mikrofona bas, konuş; alarm kurarım, mesaj yazarım, kameradan bakarım. Ne lazım?"))
+        history = MemoryStore.shared.loadHistory()
+        // Yarım kalmış bir tur varsa (uygulama kapanmışsa) sondan temizle
+        while let last = history.last {
+            let blocks = last["content"] as? [[String: Any]] ?? []
+            let hasToolUse = blocks.contains { ($0["type"] as? String) == "tool_use" || ($0["type"] as? String) == "server_tool_use" }
+            if (last["role"] as? String) == "assistant" && !hasToolUse { break }
+            history.removeLast()
+        }
+        let welcome = history.isEmpty
+            ? "Hoş geldin evlat! Ben Bakkal Amca. Konuş benimle: alarm kurarım, mesaj yazarım, kameradan bakarım, listeni tutarım, yol tarif ederim, internetten bakarım. Ne lazım?"
+            : "Gene geldin evlat, kaldığımız yerden devam. Ne lazım?"
+        items.append(ChatItem(role: .amca, text: welcome))
     }
 
     // MARK: - Etkileşim
@@ -102,6 +131,15 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    /// Galeriden seçilen fotoğrafı analiz ettir.
+    func analyzePhoto(_ image: UIImage) {
+        lastInputWasVoice = false
+        let prompt = speech.language.code.hasPrefix("tr")
+            ? "Amca bu fotoğrafa bir bak, ne görüyorsun? Kısaca anlat."
+            : "Look at this photo and briefly tell me what you see."
+        Task { await send(prompt, image: image) }
+    }
+
     func toggleCamera() {
         if showCamera {
             camera.stop()
@@ -115,6 +153,7 @@ final class ChatViewModel: ObservableObject {
     func newChat() {
         speech.stopSpeaking()
         history.removeAll()
+        MemoryStore.shared.clearHistory()
         items = [ChatItem(role: .amca, text: "Defteri temize çektim evlat. Buyur, ne lazım?")]
     }
 
@@ -126,7 +165,7 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Claude döngüsü
 
     func send(_ text: String, image: UIImage? = nil) async {
-        guard let key = Keychain.get(Keychain.apiKeyAccount), !key.isEmpty else {
+        guard let key = Self.apiKey else {
             items.append(ChatItem(role: .error, text: "Önce Ayarlar'dan Claude API anahtarını gir evlat."))
             showSettings = true
             return
@@ -148,6 +187,7 @@ final class ChatViewModel: ObservableObject {
         isThinking = true
         defer {
             isThinking = false
+            trimAndSaveHistory()
             maybeAutoListen()
         }
 
@@ -182,6 +222,14 @@ final class ChatViewModel: ObservableObject {
                         let input = block["input"] as? [String: Any] ?? [:]
                         items.append(ChatItem(role: .action, text: AmcaTools.label(for: name)))
                         let output = await phone.execute(name: name, input: input)
+                        if case .error(let msg) = output {
+                            UINotificationFeedbackGenerator().notificationOccurred(.error)
+                            items.append(ChatItem(role: .error, text: msg))
+                        } else {
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            happyUntil = Date().addingTimeInterval(2)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) { [weak self] in self?.objectWillChange.send() }
+                        }
                         results.append(output.resultBlock(toolUseId: id))
                     }
                     history.append(["role": "user", "content": results])
@@ -208,6 +256,16 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    /// Geçmiş çok uzarsa (çok fotoğraf / çok mesaj) temiz bir sayfa aç; önemli bilgiler hafızada kalır.
+    private func trimAndSaveHistory() {
+        let size = (try? JSONSerialization.data(withJSONObject: history).count) ?? 0
+        if history.count > 120 || size > 15_000_000 {
+            history.removeAll()
+            items.append(ChatItem(role: .action, text: "📒 Defter doldu, yeni sayfa açıldı (hafıza duruyor)"))
+        }
+        MemoryStore.shared.saveHistory(history)
+    }
+
     private func systemPrompt() -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "tr_TR")
@@ -225,10 +283,18 @@ final class ChatViewModel: ObservableObject {
         - iOS'un izin vermediği şeyler (Wi-Fi, Bluetooth, ses seviyesi, başka uygulamanın içinde işlem) için run_shortcut \
         aracıyla kullanıcının Kestirmeler'de hazırladığı bir kestirmeyi çalıştırmayı öner veya dene.
         - Görüntü analizinde (look_camera) gördüğünü net ve faydalı anlat: nesneler, yazılar, ürünler, fiyatlar, riskler.
-        - Güncel bilgi (hava durumu, haber, döviz, maç) gerekiyorsa web_search kullan.
+        - Güncel bilgi (hava durumu, haber, döviz, altın, maç, nöbetçi eczane, tarif, fiyat) gerekiyorsa web_search kullan; \
+        bir sayfanın içeriği lazımsa web_fetch ile oku. Hava durumu / yakındaki yer sorularında önce get_location kullan.
+        - Kullanıcı kendisiyle ilgili kalıcı bir bilgi verirse (adı, ailesi, sevdikleri, alerjisi, işi, plakası) remember ile kaydet.
+        - Alışveriş, yapılacaklar, notlar, veresiye gibi şeyler için list_* araçlarını kullan.
+        - Her konuda yardımcı ol: tarif, sağlık (gerekirse doktora yönlendir), hukuk, matematik, ödev, çeviri, kod, \
+        hikâye, fıkra, tavsiye. Çevirmen istenirse iki dil arasında birebir çevir.
 
         Şu anki zaman: \(f.string(from: Date())) (saat dilimi: \(TimeZone.current.identifier)).
         Seçili konuşma tanıma dili: \(speech.language.name) (\(speech.language.code)).
+        Gerçek alarm desteği: \(AlarmService.shared.usesAlarmKit ? "var (AlarmKit)" : "yok, bildirim alarmı kullanılır").
+
+        \(MemoryStore.shared.summaryForPrompt)
         """
     }
 }

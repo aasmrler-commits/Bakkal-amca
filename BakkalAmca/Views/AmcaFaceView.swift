@@ -5,6 +5,7 @@ import SwiftUI
 /// Çizim 200x240'lık sanal bir alanda yapılır ve ekrana ölçeklenir.
 struct AmcaFaceView: View {
     var mood: AmcaMood
+    var glasses: Bool = false
 
     private let skin = Color(red: 0.95, green: 0.78, blue: 0.62)
     private let skinShade = Color(red: 0.88, green: 0.66, blue: 0.50)
@@ -35,6 +36,7 @@ struct AmcaFaceView: View {
         case .thinking: return -4 + sin(t * 1.3) * 1.5
         case .listening: return 3
         case .idle: return sin(t * 0.8) * 1.2
+        case .happy: return sin(t * 6) * 4
         }
     }
 
@@ -51,6 +53,7 @@ struct AmcaFaceView: View {
         case .thinking: return 0.25
         case .listening: return 0.12
         case .idle: return 0.05
+        case .happy: return 0.45
         }
     }
 
@@ -60,6 +63,7 @@ struct AmcaFaceView: View {
         case .listening: return .zero
         case .speaking: return CGSize(width: 1.5 * sin(t * 0.9), height: 0)
         case .idle: return CGSize(width: 3.5 * sin(t * 0.6), height: 1.5 * sin(t * 0.37))
+        case .happy: return .zero
         }
     }
 
@@ -73,6 +77,7 @@ struct AmcaFaceView: View {
             headLayer(s: s)
             browsAndEyes(blink: blink, gaze: g, s: s)
             beardAndMouth(open: open, s: s)
+            if glasses { glassesLayer(s: s) }
         }
     }
 
@@ -148,8 +153,24 @@ struct AmcaFaceView: View {
         }
     }
 
+    /// Kamerayla bakarken takılan okuma gözlüğü
+    private func glassesLayer(s: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(Color.black.opacity(0.75), lineWidth: 3 * s)
+                .frame(width: 38 * s, height: 38 * s).position(x: 68 * s, y: 104 * s)
+            Circle().stroke(Color.black.opacity(0.75), lineWidth: 3 * s)
+                .frame(width: 38 * s, height: 38 * s).position(x: 132 * s, y: 104 * s)
+            Capsule().fill(Color.black.opacity(0.75))
+                .frame(width: 26 * s, height: 3 * s).position(x: 100 * s, y: 100 * s)
+            Circle().fill(Color.white.opacity(0.15))
+                .frame(width: 34 * s, height: 34 * s).position(x: 68 * s, y: 104 * s)
+            Circle().fill(Color.white.opacity(0.15))
+                .frame(width: 34 * s, height: 34 * s).position(x: 132 * s, y: 104 * s)
+        }
+    }
+
     private func eye(x: CGFloat, y: CGFloat, blink: Bool, gaze: CGSize, s: CGFloat) -> some View {
-        let h: CGFloat = blink ? 3 : (mood == .listening ? 28 : 24)
+        let h: CGFloat = blink ? 3 : (mood == .listening ? 28 : (mood == .happy ? 12 : 24))
         return ZStack {
             Ellipse().fill(Color.white)
             if !blink {

@@ -1,9 +1,21 @@
 import SwiftUI
+import PhotosUI
 
 struct ContentView: View {
     @StateObject private var vm = ChatViewModel()
     @State private var typed = ""
     @FocusState private var typing: Bool
+    @State private var photoItem: PhotosPickerItem?
+
+    private let quickActions: [QuickAction] = [
+        .init(title: "☀️ Hava", prompt: "Bugün burada hava nasıl?"),
+        .init(title: "🛒 Listem", prompt: "Alışveriş listemi oku"),
+        .init(title: "⏰ Alarmlar", prompt: "Kurulu alarmlarım neler?"),
+        .init(title: "📰 Haberler", prompt: "Bugünün önemli haberlerini kısaca anlat"),
+        .init(title: "💱 Döviz", prompt: "Dolar, euro ve gram altın şu an ne kadar?"),
+        .init(title: "🗣️ Çevirmen", prompt: "Çevirmen modunu aç: ben Türkçe konuşacağım, sen İngilizceye çevir"),
+        .init(title: "😂 Fıkra", prompt: "Bir bakkal fıkrası anlat")
+    ]
 
     var body: some View {
         NavigationStack {
@@ -11,6 +23,7 @@ struct ContentView: View {
                 stage
                 statusLine
                 chatList
+                quickBar
                 controls
             }
             .background(
@@ -22,12 +35,22 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .sheet(isPresented: $vm.showSettings) { SettingsView(speech: vm.speech) }
+            .sheet(item: $vm.shareText) { item in ShareSheet(items: [item.text]) }
+            .onChange(of: photoItem) {
+                guard let item = photoItem else { return }
+                photoItem = nil
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+                        vm.analyzePhoto(img)
+                    }
+                }
+            }
             .sheet(item: $vm.messageDraft) { draft in
                 MessageComposeView(draft: draft) { _ in vm.messageDraft = nil }
                     .ignoresSafeArea()
             }
             .onAppear {
-                if Keychain.get(Keychain.apiKeyAccount) == nil { vm.showSettings = true }
+                if ChatViewModel.apiKey == nil { vm.showSettings = true }
             }
         }
     }
@@ -36,7 +59,7 @@ struct ContentView: View {
 
     private var stage: some View {
         HStack(spacing: 10) {
-            AmcaFaceView(mood: vm.mood)
+            AmcaFaceView(mood: vm.mood, glasses: vm.isLooking)
                 .frame(maxWidth: vm.showCamera ? 150 : .infinity)
                 .background(
                     Circle()
@@ -71,6 +94,7 @@ struct ContentView: View {
         case .thinking: return .orange
         case .speaking: return .blue
         case .idle: return .brown
+        case .happy: return .yellow
         }
     }
 
@@ -82,6 +106,7 @@ struct ContentView: View {
             case .thinking: Text("Amca düşünüyor…")
             case .speaking: Text("Amca konuşuyor…")
             case .idle: Text("\(vm.speech.language.flag) Mikrofona bas ve konuş")
+            case .happy: Text("Hallettim evlat 👍")
             }
         }
         .font(.subheadline.weight(.medium))
@@ -152,6 +177,25 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Hızlı komutlar
+
+    private var quickBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(quickActions) { action in
+                    Button(action.title) { vm.sendTyped(action.prompt) }
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Color.white.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+            }
+            .padding(.horizontal)
+        }
+        .padding(.vertical, 6)
+        .disabled(vm.isThinking)
+    }
+
     // MARK: - Kontroller
 
     private var controls: some View {
@@ -187,13 +231,26 @@ struct ContentView: View {
                 }
                 .disabled(vm.isThinking)
 
-                roundButton(icon: vm.speech.isSpeaking ? "speaker.slash.fill" : "camera.rotate",
-                            title: vm.speech.isSpeaking ? "Sus" : "Kapat",
-                            color: .gray) {
-                    if vm.speech.isSpeaking { vm.speech.stopSpeaking() }
-                    else if vm.showCamera { vm.toggleCamera() }
+                if vm.speech.isSpeaking || vm.showCamera {
+                    roundButton(icon: vm.speech.isSpeaking ? "speaker.slash.fill" : "xmark",
+                                title: vm.speech.isSpeaking ? "Sus" : "Kapat",
+                                color: .gray) {
+                        if vm.speech.isSpeaking { vm.speech.stopSpeaking() }
+                        else { vm.toggleCamera() }
+                    }
+                } else {
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        VStack(spacing: 4) {
+                            Image(systemName: "photo.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                                .frame(width: 54, height: 54)
+                                .background(Color.purple, in: Circle())
+                            Text("Galeri").font(.caption2).foregroundStyle(.primary)
+                        }
+                    }
+                    .disabled(vm.isThinking)
                 }
-                .opacity(vm.speech.isSpeaking || vm.showCamera ? 1 : 0.3)
             }
         }
         .padding()
@@ -236,4 +293,10 @@ struct ContentView: View {
             Button { vm.showSettings = true } label: { Image(systemName: "gearshape.fill") }
         }
     }
+}
+
+struct QuickAction: Identifiable {
+    let title: String
+    let prompt: String
+    var id: String { title }
 }

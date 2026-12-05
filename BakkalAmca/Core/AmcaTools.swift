@@ -21,14 +21,17 @@ enum AmcaTools {
 
     static let all: [[String: Any]] = [
         tool("set_alarm",
-             "Belirli bir saate alarm kurar (sesli bildirim). Kullanıcı 'yarın 7'de uyandır', 'her gün 8:30 alarm kur' derse kullan.",
+             "Gerçek alarm kurar (iOS 26+ sessiz modda da çalar). 'Yarın 7'de uyandır', 'hafta içi her gün 6:45 alarm kur' gibi.",
              ["time": str("24 saat formatında saat, örn. 07:30"),
               "label": str("Alarm çaldığında görünecek kısa not"),
-              "date": str("İsteğe bağlı tarih, yyyy-MM-dd. Boşsa saat geçmediyse bugün, geçtiyse yarın."),
-              "repeat_daily": bool("Her gün tekrarlansın mı")],
+              "date": str("İsteğe bağlı tek seferlik tarih, yyyy-MM-dd"),
+              "repeat": ["type": "string", "enum": ["none", "daily", "weekdays", "weekends", "custom"],
+                         "description": "Tekrar. custom ise days kullan."] as [String: Any],
+              "days": ["type": "array", "items": ["type": "integer"] as [String: Any],
+                       "description": "custom tekrar günleri: 1=Pazar, 2=Pazartesi … 7=Cumartesi"] as [String: Any]],
              required: ["time"]),
         tool("set_timer",
-             "Geri sayım zamanlayıcısı kurar. 'Ocaktaki yemek için 10 dakika kur' gibi.",
+             "Geri sayım zamanlayıcısı kurar (gerçek alarm olarak çalar). 'Ocaktaki yemek için 10 dakika kur' gibi.",
              ["seconds": num("Kaç saniye sonra çalsın"), "label": str("Kısa not")],
              required: ["seconds"]),
         tool("list_alarms", "Kurulmuş tüm alarm ve zamanlayıcıları listeler."),
@@ -81,8 +84,55 @@ enum AmcaTools {
              "Konuşma tanıma dilini değiştirir. Kullanıcı başka bir dilde konuşmak istediğinde kullan.",
              ["language": str("Dil kodu veya adı, örn. en-US, de-DE, Almanca")],
              required: ["language"]),
-        // Anthropic sunucusunda çalışan web araması (hava durumu, haberler, fiyatlar vb.)
-        ["type": "web_search_20260318", "name": "web_search", "max_uses": 3]
+        tool("remember",
+             "Kullanıcı hakkında kalıcı bir bilgiyi hafızana kaydeder (adı, doğum günü, sevdiği şeyler, alerjileri, plakası, adresi...). Kullanıcı önemli bir şey söylediğinde kendiliğinden de kullan.",
+             ["fact": str("Kısa, tek cümlelik bilgi")], required: ["fact"]),
+        tool("forget", "Hafızadan bilgi siler.",
+             ["query": str("Silinecek bilginin içinde geçen kelime")], required: ["query"]),
+        tool("list_add",
+             "Bir listeye öğe ekler: alışveriş, yapılacaklar, notlar, veresiye, film listesi vb.",
+             ["list": str("Liste adı, örn. alışveriş"),
+              "items": ["type": "array", "items": ["type": "string"] as [String: Any], "description": "Eklenecek öğeler"] as [String: Any]],
+             required: ["list", "items"]),
+        tool("list_remove", "Listeden öğe siler (alındı / yapıldı).",
+             ["list": str("Liste adı"),
+              "items": ["type": "array", "items": ["type": "string"] as [String: Any], "description": "Silinecek öğeler"] as [String: Any]],
+             required: ["list", "items"]),
+        tool("list_show", "Bir listeyi ya da list verilmezse tüm listeleri gösterir.",
+             ["list": str("Liste adı (isteğe bağlı)")]),
+        tool("list_clear", "Bir listeyi tamamen temizler.",
+             ["list": str("Liste adı")], required: ["list"]),
+        tool("get_location",
+             "Kullanıcının şu anki konumunu ve adresini verir. Hava durumu, yakındaki eczane/benzinlik, 'neredeyim' gibi sorularda kullan.",
+             [:]),
+        tool("navigate",
+             "Haritada yol tarifi başlatır.",
+             ["destination": str("Gidilecek yer/adres"),
+              "mode": ["type": "string", "enum": ["driving", "walking", "transit"], "description": "Ulaşım şekli"] as [String: Any],
+              "app": ["type": "string", "enum": ["apple", "google", "waze"], "description": "Harita uygulaması (varsayılan apple)"] as [String: Any]],
+             required: ["destination"]),
+        tool("play_music",
+             "Müzik çalar. Önce telefondaki müzik kitaplığında arar, yoksa Spotify / YouTube / Apple Music'te arama açar.",
+             ["query": str("Şarkı, sanatçı ya da tür"),
+              "app": ["type": "string", "enum": ["auto", "library", "spotify", "youtube", "applemusic"], "description": "Varsayılan auto"] as [String: Any]],
+             required: ["query"]),
+        tool("music_control", "Çalan müziği kontrol eder.",
+             ["action": ["type": "string", "enum": ["play", "pause", "next", "previous"]] as [String: Any]],
+             required: ["action"]),
+        tool("clipboard",
+             "Panoya metin kopyalar ya da panodaki metni okur.",
+             ["action": ["type": "string", "enum": ["copy", "read"]] as [String: Any],
+              "text": str("Kopyalanacak metin")],
+             required: ["action"]),
+        tool("share", "Metni paylaşım menüsüyle paylaşır (WhatsApp, Instagram, Mail, AirDrop...).",
+             ["text": str("Paylaşılacak metin")], required: ["text"]),
+        tool("device_status", "Pil, şarj, depolama alanı, iOS sürümü, model gibi cihaz bilgilerini verir."),
+        tool("open_settings_page",
+             "iOS Ayarlar uygulamasını açar (uygulamanın kendi sayfası). Wi-Fi/Bluetooth gibi sayfalar Apple tarafından engellendiği için onlar için run_shortcut öner.",
+             [:]),
+        // Anthropic sunucusunda çalışan araçlar: web araması ve web sayfası okuma
+        ["type": "web_search_20260318", "name": "web_search", "max_uses": 5],
+        ["type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 3]
     ]
 
     static func label(for name: String) -> String {
@@ -99,7 +149,19 @@ enum AmcaTools {
         case "run_shortcut": return "⚡ Kestirme çalıştırılıyor"
         case "flashlight": return "🔦 Fener"
         case "set_brightness": return "🔆 Parlaklık"
-        case "battery_status": return "🔋 Pil kontrolü"
+        case "battery_status", "device_status": return "🔋 Cihaz durumu"
+        case "remember": return "🧠 Aklımda tutuyorum"
+        case "forget": return "🧽 Unutuyorum"
+        case "list_add": return "📝 Listeye ekleniyor"
+        case "list_remove": return "✅ Listeden çıkarılıyor"
+        case "list_show": return "📋 Liste"
+        case "list_clear": return "🗑️ Liste temizleniyor"
+        case "get_location": return "📍 Konum alınıyor"
+        case "navigate": return "🧭 Yol tarifi"
+        case "play_music", "music_control": return "🎵 Müzik"
+        case "clipboard": return "📋 Pano"
+        case "share": return "📤 Paylaşılıyor"
+        case "open_settings_page": return "⚙️ Ayarlar"
         case "add_reminder": return "📝 Hatırlatma ekleniyor"
         case "add_calendar_event": return "📅 Takvime ekleniyor"
         case "look_camera": return "📷 Amca bakıyor"

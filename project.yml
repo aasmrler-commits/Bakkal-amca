@@ -29,6 +29,10 @@ targets:
         NSContactsUsageDescription: "Mesaj atarken ve ararken kişileri bulmak için."
         NSCalendarsFullAccessUsageDescription: "Takvime etkinlik eklemek için."
         NSRemindersFullAccessUsageDescription: "Anımsatıcı eklemek için."
+        NSAlarmKitUsageDescription: "Amca gerçek alarm ve zamanlayıcı kurabilsin diye."
+        NSLocationWhenInUseUsageDescription: "Hava durumu, yol tarifi ve yakındaki yerler için konumun kullanılır."
+        NSAppleMusicUsageDescription: "Kitaplığındaki şarkıları çalabilmek için."
+        NSPhotoLibraryAddUsageDescription: "Fotoğrafları galerine kaydetmek için."
         LSApplicationQueriesSchemes:
           - whatsapp
           - instagram
@@ -39,6 +43,14 @@ targets:
           - shortcuts
           - twitter
           - fb
+          - music
+          - maps
+          - waze
+          - tiktok
+          - snapchat
+          - youtubemusic
+          - googlegmail
+          - message
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bakkalamca.app

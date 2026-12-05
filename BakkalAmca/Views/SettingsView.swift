@@ -20,7 +20,17 @@ struct SettingsView: View {
                 } header: {
                     Text("Claude API anahtarı")
                 } footer: {
-                    Text("Anahtar sadece bu telefonun Anahtar Zinciri'nde (Keychain) saklanır. Model: \(ClaudeClient.model)")
+                    Text(BuiltInSecrets.anthropicAPIKey.isEmpty
+                         ? "Anahtar sadece bu telefonun Anahtar Zinciri'nde (Keychain) saklanır. Model: \(ClaudeClient.model)"
+                         : "✅ Uygulamaya gömülü anahtar var, bir şey girmene gerek yok. Buraya girersen gömülü olanın yerine bu kullanılır. Model: \(ClaudeClient.model)")
+                }
+
+                Section("Hafıza") {
+                    Text("Amca'nın hatırladıkları: \(MemoryStore.shared.facts.count) bilgi, \(MemoryStore.shared.lists.count) liste")
+                    Button("Hafızayı ve listeleri sil", role: .destructive) {
+                        MemoryStore.shared.facts = []
+                        MemoryStore.shared.lists = [:]
+                    }
                 }
 
                 Section("Konuşma") {
@@ -38,6 +48,9 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Text(AlarmService.shared.usesAlarmKit
+                         ? "✅ iOS 26: Amca gerçek alarm kuruyor, ekstra ayar gerekmez."
+                         : "iOS 26 altı: alarmlar bildirim olarak kurulur.")
                     Toggle("Alarmları Saat uygulamasına da kur", isOn: $useAlarmShortcut)
                 } header: {
                     Text("Gerçek alarm (Kestirmeler)")

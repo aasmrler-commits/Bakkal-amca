@@ -5,6 +5,8 @@ import Contacts
 import EventKit
 import MessageUI
 import UserNotifications
+import MediaPlayer
+import CoreLocation
 
 struct MessageDraft: Identifiable {
     let id = UUID()
@@ -18,6 +20,9 @@ final class PhoneController {
     var onComposeMessage: (@MainActor (MessageDraft) -> Void)?
     var onLanguageChange: (@MainActor (AmcaLanguage) -> Void)?
     var onCaptureCamera: (@MainActor (Bool) async -> UIImage?)?
+    var onShare: (@MainActor (String) -> Void)?
+
+    private let location = LocationService()
 
     private let eventStore = EKEventStore()
     private let contactStore = CNContactStore()
@@ -37,7 +42,20 @@ final class PhoneController {
             case "run_shortcut": return await runShortcut(input)
             case "flashlight": return try flashlight(input)
             case "set_brightness": return setBrightness(input)
-            case "battery_status": return battery()
+            case "battery_status", "device_status": return deviceStatus()
+            case "remember": return remember(input)
+            case "forget": return forget(input)
+            case "list_add": return listAdd(input)
+            case "list_remove": return listRemove(input)
+            case "list_show": return listShow(input)
+            case "list_clear": return listClear(input)
+            case "get_location": return await getLocation()
+            case "navigate": return await navigate(input)
+            case "play_music": return await playMusic(input)
+            case "music_control": return musicControl(input)
+            case "clipboard": return clipboard(input)
+            case "share": return share(input)
+            case "open_settings_page": return await openSettingsPage()
             case "add_reminder": return try await addReminder(input)
             case "add_calendar_event": return try await addEvent(input)
             case "look_camera": return await lookCamera(input)
@@ -92,106 +110,65 @@ final class PhoneController {
 
     // MARK: - Alarm & zamanlayıcı
 
-    private func ensureNotificationPermission() async throws {
-        let center = UNUserNotificationCenter.current()
-        let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
-        if !granted { throw ClaudeError(message: "Bildirim izni yok. Ayarlar > Amca > Bildirimler'den açılmalı.") }
-    }
-
     private func setAlarm(_ input: [String: Any]) async throws -> ToolOutput {
         guard let time = string(input, "time") else { return .error("Saat eksik") }
-        let parts = time.split(separator: ":").compactMap { Int($0) }
+        let parts = time.split(separator: ":").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         guard parts.count >= 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else {
             return .error("Saat formatı HH:mm olmalı")
         }
-        try await ensureNotificationPermission()
-        let repeatDaily = bool(input, "repeat_daily")
         let label = string(input, "label") ?? "Hadi kalk bakalım evlat! ☀️"
-
-        var comps = DateComponents()
-        comps.hour = parts[0]
-        comps.minute = parts[1]
-        var fireDate: Date?
-        if !repeatDaily {
-            let cal = Calendar.current
-            var target: Date
-            if let dateStr = string(input, "date"),
-               let d = Self.dateTimeFormatter.date(from: "\(dateStr) \(String(format: "%02d:%02d", parts[0], parts[1]))") {
-                target = d
-            } else {
-                target = cal.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
-                if target <= Date() { target = cal.date(byAdding: .day, value: 1, to: target) ?? target }
-            }
-            fireDate = target
-            comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: target)
+        var date: Date?
+        if let d = string(input, "date"),
+           let parsed = Self.dateTimeFormatter.date(from: "\(d) \(String(format: "%02d:%02d", parts[0], parts[1]))") {
+            date = parsed
         }
+        var weekdays: [Int] = []
+        switch string(input, "repeat") ?? "none" {
+        case "daily": weekdays = Array(1...7)
+        case "weekdays": weekdays = [2, 3, 4, 5, 6]
+        case "weekends": weekdays = [1, 7]
+        case "custom":
+            weekdays = (input["days"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }.filter { (1...7).contains($0) }
+        default: break
+        }
+        if input["repeat_daily"] as? Bool == true { weekdays = Array(1...7) }
+        if !weekdays.isEmpty { date = nil }
 
-        let content = UNMutableNotificationContent()
-        content.title = "⏰ Bakkal Amca"
-        content.body = label
-        content.sound = .default
-        content.interruptionLevel = .timeSensitive
+        let service = AlarmService.shared
+        let id = try await service.schedule(hour: parts[0], minute: parts[1], date: date, weekdays: weekdays, label: label)
+        let when = String(format: "%02d:%02d", parts[0], parts[1])
+        let kind = service.usesAlarmKit ? "Gerçek alarm" : "Bildirim alarmı (iOS 26 altı: sessiz modda çalmayabilir)"
+        var result = "\(kind) kuruldu: \(when)"
+        if let date { result += ", \(Self.displayFormatter.string(from: date))" }
+        if !weekdays.isEmpty { result += weekdays.count == 7 ? ", her gün" : ", \(weekdays.count) gün/hafta" }
+        result += " (id: \(id))."
 
-        let id = "amca-alarm-\(UUID().uuidString.prefix(8))"
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: repeatDaily)
-        try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
-
-        var result = repeatDaily
-            ? "Her gün \(time) için alarm kuruldu (id: \(id))."
-            : "Alarm kuruldu: \(Self.displayFormatter.string(from: fireDate ?? Date())) (id: \(id))."
-
-        // İsteğe bağlı: kullanıcı "Amca Alarm" kestirmesini kurduysa gerçek Saat alarmı da oluştur
-        if UserDefaults.standard.bool(forKey: "useAlarmShortcut") {
+        if !service.usesAlarmKit && UserDefaults.standard.bool(forKey: "useAlarmShortcut") {
             var c = URLComponents(string: "shortcuts://run-shortcut")!
             c.queryItems = [.init(name: "name", value: "Amca Alarm"),
                             .init(name: "input", value: "text"),
-                            .init(name: "text", value: String(format: "%02d:%02d", parts[0], parts[1]))]
+                            .init(name: "text", value: when)]
             if let url = c.url, await open(url) {
-                result += " Ayrıca Saat uygulamasına da 'Amca Alarm' kestirmesiyle gönderildi."
+                result += " Ayrıca 'Amca Alarm' kestirmesiyle Saat uygulamasına da kuruldu."
             }
-        } else {
-            result += " Not: Bu bir bildirim alarmıdır; telefon sessizdeyse ses çıkmayabilir."
         }
         return .text(result)
     }
 
     private func setTimer(_ input: [String: Any]) async throws -> ToolOutput {
         guard let secs = number(input, "seconds"), secs >= 1 else { return .error("Süre eksik") }
-        try await ensureNotificationPermission()
-        let content = UNMutableNotificationContent()
-        content.title = "⏲️ Süre doldu!"
-        content.body = string(input, "label") ?? "Bakkal Amca: Vakit tamam evlat."
-        content.sound = .default
-        content.interruptionLevel = .timeSensitive
-        let id = "amca-timer-\(UUID().uuidString.prefix(8))"
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: secs, repeats: false)
-        try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
-        return .text("Zamanlayıcı kuruldu: \(Int(secs)) saniye (id: \(id)).")
+        let id = try await AlarmService.shared.timer(seconds: secs, label: string(input, "label") ?? "Vakit tamam evlat!")
+        let m = Int(secs) / 60, sec = Int(secs) % 60
+        return .text("Zamanlayıcı kuruldu: \(m > 0 ? "\(m) dk " : "")\(sec > 0 ? "\(sec) sn" : "") (id: \(id)).")
     }
 
     private func listAlarms() async -> ToolOutput {
-        let reqs = await UNUserNotificationCenter.current().pendingNotificationRequests()
-        if reqs.isEmpty { return .text("Kurulu alarm yok.") }
-        let lines = reqs.map { r -> String in
-            var when = "?"
-            if let t = r.trigger as? UNCalendarNotificationTrigger, let d = t.nextTriggerDate() {
-                when = Self.displayFormatter.string(from: d) + (t.repeats ? " (her gün)" : "")
-            } else if let t = r.trigger as? UNTimeIntervalNotificationTrigger, let d = t.nextTriggerDate() {
-                when = Self.displayFormatter.string(from: d)
-            }
-            return "- \(r.identifier): \(when) – \(r.content.body)"
-        }
-        return .text(lines.joined(separator: "\n"))
+        let lines = await AlarmService.shared.list()
+        return .text(lines.isEmpty ? "Kurulu alarm yok." : lines.joined(separator: "\n"))
     }
 
     private func cancelAlarms(_ input: [String: Any]) async -> ToolOutput {
-        let center = UNUserNotificationCenter.current()
-        if let id = string(input, "id") {
-            center.removePendingNotificationRequests(withIdentifiers: [id])
-            return .text("\(id) iptal edildi.")
-        }
-        center.removeAllPendingNotificationRequests()
-        return .text("Tüm alarmlar iptal edildi.")
+        .text(await AlarmService.shared.cancel(id: string(input, "id")))
     }
 
     // MARK: - Kişiler, mesaj, arama
@@ -347,7 +324,162 @@ final class PhoneController {
         return .text("Parlaklık %\(Int(level * 100)) yapıldı.")
     }
 
-    private func battery() -> ToolOutput {
+    // MARK: - Hafıza & listeler
+
+    private func strings(_ input: [String: Any], _ key: String) -> [String] {
+        if let arr = input[key] as? [Any] { return arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        if let s = string(input, key) { return s.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        return []
+    }
+
+    private func remember(_ input: [String: Any]) -> ToolOutput {
+        guard let fact = string(input, "fact") else { return .error("Bilgi eksik") }
+        MemoryStore.shared.remember(fact)
+        return .text("Hafızaya yazıldı: \(fact)")
+    }
+
+    private func forget(_ input: [String: Any]) -> ToolOutput {
+        guard let q = string(input, "query") else { return .error("Ne unutulacak?") }
+        let n = MemoryStore.shared.forget(q)
+        return .text(n > 0 ? "\(n) bilgi silindi." : "Böyle bir bilgi yoktu.")
+    }
+
+    private func listAdd(_ input: [String: Any]) -> ToolOutput {
+        guard let list = string(input, "list") else { return .error("Liste adı eksik") }
+        let l = MemoryStore.shared.add(strings(input, "items"), to: list)
+        return .text("\(list) listesi (\(l.count)): " + l.joined(separator: ", "))
+    }
+
+    private func listRemove(_ input: [String: Any]) -> ToolOutput {
+        guard let list = string(input, "list") else { return .error("Liste adı eksik") }
+        let l = MemoryStore.shared.remove(strings(input, "items"), from: list)
+        return .text(l.isEmpty ? "\(list) listesi boşaldı." : "\(list) listesinde kalanlar: " + l.joined(separator: ", "))
+    }
+
+    private func listShow(_ input: [String: Any]) -> ToolOutput {
+        let all = MemoryStore.shared.lists
+        if let list = string(input, "list") {
+            let l = all[MemoryStore.listKey(list)] ?? []
+            return .text(l.isEmpty ? "\(list) listesi boş." : "\(list): " + l.joined(separator: ", "))
+        }
+        if all.isEmpty { return .text("Hiç liste yok.") }
+        return .text(all.keys.sorted().map { "\($0): \(all[$0]!.joined(separator: ", "))" }.joined(separator: "\n"))
+    }
+
+    private func listClear(_ input: [String: Any]) -> ToolOutput {
+        guard let list = string(input, "list") else { return .error("Liste adı eksik") }
+        MemoryStore.shared.clear(list: list)
+        return .text("\(list) listesi temizlendi.")
+    }
+
+    // MARK: - Konum & harita
+
+    private func getLocation() async -> ToolOutput {
+        guard let loc = await location.current() else {
+            return .error("Konum alınamadı. Konum izni kapalı olabilir (Ayarlar > Amca > Konum).")
+        }
+        let address = await LocationService.address(for: loc) ?? "adres bulunamadı"
+        return .text(String(format: "Enlem %.5f, boylam %.5f (±%.0f m). Adres: %@",
+                            loc.coordinate.latitude, loc.coordinate.longitude, loc.horizontalAccuracy, address))
+    }
+
+    private func navigate(_ input: [String: Any]) async -> ToolOutput {
+        guard let dest = string(input, "destination") else { return .error("Nereye?") }
+        let q = dest.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? dest
+        let mode = string(input, "mode") ?? "driving"
+        let candidates: [String]
+        switch string(input, "app") ?? "apple" {
+        case "google":
+            let gm = mode == "walking" ? "walking" : (mode == "transit" ? "transit" : "driving")
+            candidates = ["comgooglemaps://?daddr=\(q)&directionsmode=\(gm)",
+                          "https://www.google.com/maps/dir/?api=1&destination=\(q)&travelmode=\(gm)"]
+        case "waze":
+            candidates = ["waze://?q=\(q)&navigate=yes", "https://waze.com/ul?q=\(q)&navigate=yes"]
+        default:
+            let flag = mode == "walking" ? "w" : (mode == "transit" ? "r" : "d")
+            candidates = ["maps://?daddr=\(q)&dirflg=\(flag)"]
+        }
+        for c in candidates {
+            if let url = URL(string: c), await open(url) { return .text("\(dest) için yol tarifi açıldı.") }
+        }
+        return .error("Harita açılamadı.")
+    }
+
+    // MARK: - Müzik
+
+    private func playMusic(_ input: [String: Any]) async -> ToolOutput {
+        guard let query = string(input, "query") else { return .error("Ne çalayım?") }
+        let app = string(input, "app") ?? "auto"
+        if app == "auto" || app == "library" {
+            let status = await withCheckedContinuation { (c: CheckedContinuation<MPMediaLibraryAuthorizationStatus, Never>) in
+                MPMediaLibrary.requestAuthorization { c.resume(returning: $0) }
+            }
+            if status == .authorized {
+                var items: [MPMediaItem] = []
+                for prop in [MPMediaItemPropertyTitle, MPMediaItemPropertyArtist, MPMediaItemPropertyAlbumTitle] {
+                    let mq = MPMediaQuery.songs()
+                    mq.addFilterPredicate(MPMediaPropertyPredicate(value: query, forProperty: prop, comparisonType: .contains))
+                    items = mq.items ?? []
+                    if !items.isEmpty { break }
+                }
+                if !items.isEmpty {
+                    let player = MPMusicPlayerController.systemMusicPlayer
+                    player.setQueue(with: MPMediaItemCollection(items: items))
+                    player.play()
+                    return .text("Kitaplıktan çalıyor: \(items.first?.title ?? query) (\(items.count) şarkı).")
+                }
+            }
+            if app == "library" { return .text("Kitaplıkta '\(query)' bulunamadı.") }
+        }
+        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let candidates: [String]
+        switch app {
+        case "youtube": candidates = ["youtube://results?search_query=\(q)", "https://www.youtube.com/results?search_query=\(q)"]
+        case "applemusic": candidates = ["music://music.apple.com/search?term=\(q)", "https://music.apple.com/search?term=\(q)"]
+        default: candidates = ["spotify:search:\(q)", "youtube://results?search_query=\(q)", "https://www.youtube.com/results?search_query=\(q)"]
+        }
+        for c in candidates {
+            if let url = URL(string: c), await open(url) { return .text("'\(query)' için arama açıldı; kullanıcı çalmak istediğine dokunacak.") }
+        }
+        return .error("Müzik uygulaması açılamadı.")
+    }
+
+    private func musicControl(_ input: [String: Any]) -> ToolOutput {
+        let player = MPMusicPlayerController.systemMusicPlayer
+        switch string(input, "action") ?? "" {
+        case "play": player.play()
+        case "pause": player.pause()
+        case "next": player.skipToNextItem()
+        case "previous": player.skipToPreviousItem()
+        default: return .error("Bilinmeyen komut")
+        }
+        return .text("Tamam. (Sadece Apple Müzik çaları kontrol edilebilir.)")
+    }
+
+    // MARK: - Pano, paylaşım, cihaz
+
+    private func clipboard(_ input: [String: Any]) -> ToolOutput {
+        if string(input, "action") == "copy" {
+            guard let t = string(input, "text") else { return .error("Metin eksik") }
+            UIPasteboard.general.string = t
+            return .text("Panoya kopyalandı.")
+        }
+        guard let t = UIPasteboard.general.string, !t.isEmpty else { return .text("Pano boş.") }
+        return .text("Panodaki metin: \(t.prefix(4000))")
+    }
+
+    private func share(_ input: [String: Any]) -> ToolOutput {
+        guard let t = string(input, "text") else { return .error("Metin eksik") }
+        onShare?(t)
+        return .text("Paylaşım menüsü açıldı.")
+    }
+
+    private func openSettingsPage() async -> ToolOutput {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return .error("Açılamadı") }
+        return await open(url) ? .text("Ayarlar açıldı.") : .error("Ayarlar açılamadı.")
+    }
+
+    private func deviceStatus() -> ToolOutput {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true
         let level = device.batteryLevel
@@ -358,8 +490,16 @@ final class PhoneController {
         case .unplugged: state = "şarjda değil"
         default: state = "bilinmiyor"
         }
-        if level < 0 { return .text("Pil bilgisi alınamadı.") }
-        return .text("Pil %\(Int(level * 100)), \(state). Düşük güç modu: \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "açık" : "kapalı").")
+        var parts: [String] = []
+        if level >= 0 { parts.append("Pil %\(Int(level * 100)), \(state)") }
+        parts.append("Düşük güç modu \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "açık" : "kapalı")")
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+           let free = attrs[.systemFreeSize] as? NSNumber, let total = attrs[.systemSize] as? NSNumber {
+            parts.append(String(format: "Boş alan %.1f GB / %.0f GB", free.doubleValue / 1e9, total.doubleValue / 1e9))
+        }
+        parts.append("\(device.model), \(device.systemName) \(device.systemVersion)")
+        parts.append("Isı durumu: \(["normal", "ılık", "sıcak", "çok sıcak"][min(3, ProcessInfo.processInfo.thermalState.rawValue)])")
+        return .text(parts.joined(separator: ". ") + ".")
     }
 
     // MARK: - Takvim & anımsatıcı
