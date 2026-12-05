@@ -1,6 +1,13 @@
 # 🧔 Bakkal Amca (kısaca "Amca")
 
-Claude ile çalışan, sesli konuşan, sakallı ve animasyonlu yüzü olan bir iPhone asistanı.
+Tamamen **telefonunda çalışan** (API anahtarı yok), sesli konuşan, sakallı ve animasyonlu yüzü olan bir iPhone asistanı.
+
+## Ollama mantığı
+- **Ayarlar → Modeller**: Hugging Face'ten (mlx-community) model indir, seç, sil. İndirdikten sonra Amca internetsiz çalışır, konuşmalar telefondan çıkmaz.
+- Önerilen: **Gemma 4 E2B** (Türkçesi iyi, fotoğraf görür). Hızlı: Qwen 3.5 2B. Büyük modeller 8 GB RAM'li iPhone ister.
+- Listede olmayan bir MLX modelini adıyla (`mlx-community/...-4bit`) da indirebilirsin.
+- **Ayarlar → İnternet kaynakları** (aç/kapa): anahtarsız kaynaklar — DuckDuckGo araması, Wikipedia, Open-Meteo hava durumu, Avrupa Merkez Bankası döviz kuru, web sayfası okuma.
+- İstersen bulut motoru da seçebilirsin (Gemini / Claude, anahtar ister). Gemini anahtarı varsa "resim çiz" de çalışır.
 
 ## Neler yapabilir?
 | Komut örneği | Ne olur |
@@ -21,37 +28,16 @@ Ayrıca: kalıcı hafıza (adını, sevdiklerini hatırlar), alışveriş/yapıl
 (Apple/Google Maps/Waze), müzik çalma, galeriden fotoğraf analizi, panoya kopyala/oku, paylaş, cihaz durumu,
 web'de arama ve sayfa okuma, hızlı komut düğmeleri, sohbetin kaydedilmesi. iOS 26'da AlarmKit ile **gerçek alarm**.
 
-Model: `claude-opus-5-5` (Ayarlar'dan Hızlı / Dengeli / Derin düşünme seçilebilir).
-
 ## IPA
 Her `main` push'unda GitHub Actions IPA'yı derler ve **Releases → latest** altına koyar:
 `https://github.com/aasmrler-commits/Bakkal-amca/releases/download/latest/BakkalAmca.ipa`
 
-### API anahtarını uygulamaya gömmek (bir kez)
-Repo → **Settings → Secrets and variables → Actions → New repository secret**
-- Name: `ANTHROPIC_API_KEY`  Value: `sk-ant-...` (platform.claude.com → API Keys)
-
-Sonra Actions → Build IPA → Run workflow. Yeni IPA'da anahtar hazır gelir.
-⚠️ Anahtar gömülü IPA'yı kimseyle paylaşma ve repoyu herkese açık yapma: IPA'dan anahtar çıkarılabilir.
-
-### ESign ile kurulum
-IPA ad-hoc imzalı gelir, ESign kendi sertifikanla yeniden imzalar.
-"Uygulama bütünlüğü doğrulanamadı / integrity could not be verified" hatası alırsan:
-1. ESign → Sertifikalar: sertifikan **Revoked / İptal edildi** görünüyorsa sorun IPA'da değil sertifikada. Paylaşılan/ücretsiz sertifikalar Apple tarafından sık iptal edilir; geçerli bir sertifika gerekir.
-2. Geliştirici (development) sertifikasıysa telefonunun **UDID**'i profilde kayıtlı olmalı.
-3. iOS 16+: Ayarlar → Gizlilik ve Güvenlik → **Geliştirici Modu** açık olmalı.
-4. ESign imzalarken "Bundle ID değiştir"i kapatıp/açıp tekrar dene, eski kurulu sürümü silip yeniden kur.
-
-### IPA'yı GitHub'da kendi sertifikanla imzalatmak (önerilen)
-Şu secret'ları ekle; derleme IPA'yı doğrudan senin sertifikanla imzalar:
-- `P12_BASE64`: `.p12` dosyasının base64 hali (Mac/Linux: `base64 -i cert.p12 | pbcopy`, Windows: `certutil -encode cert.p12 out.txt`, başlık/son satırları sil)
-- `P12_PASSWORD`: p12 şifresi
-- `PROVISION_BASE64`: `.mobileprovision` dosyasının base64 hali
-
-Derleme loglarında profil adı, bitiş tarihi ve bundle ID yazar.
+### Kurulum (ESign / Sideloadly)
+IPA **imzasız** gelir; ESign kendi sertifikanla imzalar. Eski sürüm kuruluysa önce sil.
+iOS 16+: Ayarlar → Gizlilik ve Güvenlik → **Geliştirici Modu** açık olmalı.
 
 ## İlk açılış
-1. Ayarlar'a Claude API anahtarını gir (platform.claude.com → API Keys). Anahtar sadece telefonun Keychain'inde durur.
+1. Açılış ekranında bir model indir (Wi-Fi önerilir, bir kere iner).
 2. Mikrofon, konuşma tanıma, bildirim, kamera, rehber izinlerini ver.
 3. Yeşil mikrofona bas, konuş. "Eller serbest" açıksa Amca cevap verince seni tekrar dinler.
 
