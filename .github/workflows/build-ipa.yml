@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -41,3 +44,12 @@ jobs:
         with:
           name: BakkalAmca-ipa
           path: BakkalAmca.ipa
+
+      - name: Publish release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest BakkalAmca.ipa \
+            --title "Bakkal Amca (son derleme)" \
+            --notes "Otomatik derleme: ${GITHUB_SHA::7}. İmzasız IPA - Sideloadly veya AltStore ile kur."
