@@ -57,6 +57,14 @@ jobs:
             build | grep -E "error:|warning: .*AlarmKit|BUILD" || true
           test -d build/Build/Products/Release-iphoneos/BakkalAmca.app
 
+      - name: Package unsigned variant
+        run: |
+          rm -rf Unsigned && mkdir -p Unsigned/Payload
+          cp -R build/Build/Products/Release-iphoneos/BakkalAmca.app Unsigned/Payload/
+          rm -rf Unsigned/Payload/BakkalAmca.app/_CodeSignature
+          xattr -cr Unsigned
+          (cd Unsigned && ditto -c -k --sequesterRsrc --keepParent Payload ../BakkalAmca-unsigned.ipa)
+
       - name: Sign (your certificate if secrets exist, otherwise ad-hoc for ESign/Sideloadly)
         env:
           P12_BASE64: ${{ secrets.P12_BASE64 }}
@@ -112,13 +120,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: BakkalAmca-ipa
-          path: BakkalAmca.ipa
+          path: |
+            BakkalAmca.ipa
+            BakkalAmca-unsigned.ipa
 
       - name: Publish release (latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest BakkalAmca.ipa \
+          gh release create latest BakkalAmca.ipa BakkalAmca-unsigned.ipa \
             --title "Bakkal Amca (son derleme)" \
             --notes "Otomatik derleme: ${GITHUB_SHA::7}. ESign / Sideloadly ile kur."
