@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var typed = ""
     @FocusState private var typing: Bool
     @State private var photoItem: PhotosPickerItem?
+    @State private var needsKey = ChatViewModel.apiKey == nil
 
     private let quickActions: [QuickAction] = [
         .init(title: "☀️ Hava", prompt: "Bugün burada hava nasıl?"),
@@ -49,8 +50,8 @@ struct ContentView: View {
                 MessageComposeView(draft: draft) { _ in vm.messageDraft = nil }
                     .ignoresSafeArea()
             }
-            .onAppear {
-                if ChatViewModel.apiKey == nil { vm.showSettings = true }
+            .fullScreenCover(isPresented: $needsKey) {
+                APIKeyOnboardingView { needsKey = false }
             }
         }
     }

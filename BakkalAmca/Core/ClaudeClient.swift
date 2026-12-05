@@ -19,6 +19,24 @@ final class ClaudeClient {
         self.apiKey = apiKey
     }
 
+    /// Anahtarı token harcamadan doğrular (model listesini ister). Hata varsa mesajını döndürür.
+    static func validate(key: String) async -> String? {
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/models?limit=1")!)
+        request.timeoutInterval = 20
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(status) { return nil }
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let msg = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
+            return status == 401 ? "Bu anahtar geçersiz görünüyor. (\(msg))" : msg
+        } catch {
+            return "İnternete bağlanılamadı: \(error.localizedDescription)"
+        }
+    }
+
     func send(system: String,
               tools: [[String: Any]],
               messages: [[String: Any]],
